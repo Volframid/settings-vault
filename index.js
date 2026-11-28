@@ -82,6 +82,9 @@ function mergeUiWindows(previous, incoming) {
   for (const row of uiWindows(incoming)) rows.set(row.name, row);
   return uiWindows([...rows.values()]);
 }
+function isDefaultCompassPosition(row) {
+  return row.name === 'Minimap' && row.mode === 0 && row.x === 100 && row.y === 0;
+}
 function readUiPacket(buffer, save, issues) {
   const prefix = save ? 16 : 8, fixed = save ? 15 : 18;
   if (!Buffer.isBuffer(buffer) || buffer.length < prefix || buffer.length > 65535 || buffer.readUInt16LE(0) !== buffer.length)
@@ -1021,7 +1024,11 @@ module.exports = function SettingsVault(mod) {
       if (shared.locked && (!maySync() || !uiAutoSyncAllowed || !uiCompatible(shared) || !mayWrite(shared))) return;
       uiDraft = mergeUiWindows(uiDraft || [], incoming); uiSource = 'native edit';
       if (shared.locked) {
-        const windows = mergeUiWindows(shared.windows, incoming);
+        // The client can report the default compass position immediately after restoring a custom one.
+        // Keep the native draft for explicit saves, but preserve a locked custom position during automatic saves.
+        const customCompass = shared.windows.some(row => row.name === 'Minimap' && !isDefaultCompassPosition(row));
+        const updates = customCompass ? incoming.filter(row => !isDefaultCompassPosition(row)) : incoming;
+        const windows = mergeUiWindows(shared.windows, updates);
         if (JSON.stringify(windows) !== JSON.stringify(shared.windows)) {
           pendingUi = { ...clone(shared), windows, savedAt: new Date().toISOString() }; queueSave();
         }

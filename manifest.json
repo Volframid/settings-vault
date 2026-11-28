@@ -1,13 +1,15 @@
 {
   "files": {
     ".gitignore": "0bc4d9318764832e46ab12387f56b09d6c62cb7003b4559314f3dab06e8982c9",
-    "README.md": "e861337edbeb4efe6c812391c0ccd7dc23137feb70b087d9f49bad6cd2d9fb4c",
-    "index.js": "9d078811cbbad3e6fc0a9b3ebe6f4df1bb8e6978ba65cfb89aa934cb39787e52",
-    "module.json": "93e592ba0d8520c39300c22db47d64b63dace487a9491cad6db1c63f30f96563",
+    "README.md": "670602f3d427199d612e72b20a88ae5af75914f00d00af2846c55f649af3d1eb",
+    "index.js": "2725b58c0da3c3245352408e6d826da2eb66f650aa1a1baabc6b9029faf2ae10",
+    "module.json": "4834bd5de547029b1df2fc1996ff220828c8dc874c34b103e6bcf7160e8ccb75",
     "minimap.cmd": "7c4ec83e8d75f6a5fb8c3b5b0e150fb79659d74809a8d015e5681e116f5514b7",
-    "lib/minimap-patch.js": "307b46fc9ac8daf0bb7261b67a53c173267b900881c0818cc092984424d6720d",
+    "lib/minimap-patch.js": "a888665d0ec8eeea7506cbacf1387420956e118d4baafc6ed7d35c781f7d280f",
     "lib/minimap-data.json": "a8645698ba8c3119ce447a8e763650cc04c21ae65d7febb4d48149ef2bd0bfc7",
-    "lib/minimap-auto.js": "f52ca03c7687bf76e8662f34d1a17714f9ff15d03b84df8a09bc1231f9c70649",
-    "lib/ui-legacy-cleanup.js": "f1a53492f3bac860e917c392e39b3c6535fd2866ce004053abb64b536c5c9d7d"
+    "lib/minimap-auto.js": "842bd5e7d06ff80e6c62c3e8cbcdba2f3c85d5eecca92593a4a0cc81b4d8e53c",
+    "lib/ui-legacy-cleanup.js": "f1a53492f3bac860e917c392e39b3c6535fd2866ce004053abb64b536c5c9d7d",
+    "lib/minimap-data-302.json": "ec99217770e29bd1e7a9fe8998bbe5e1ac8219d2e6f715cbd03eba2f994e3995",
+    "lib/compass-data-154.json": "d57264a43ec4ed6e04a4d4d34ab4f05b19d4fd4799f9d012113b96f68113cdcf"
   }
 }
