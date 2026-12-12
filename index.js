@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const VERSION = '1.2.6';
+const VERSION = require('./module.json').version;
 const parseDefinition = require('tera-data-parser/lib/parsers/def');
 const CLASSES = ['warrior', 'lancer', 'slayer', 'berserker', 'sorcerer', 'archer',
   'priest', 'mystic', 'reaper', 'gunner', 'brawler', 'ninja', 'valkyrie'];
@@ -895,20 +895,21 @@ module.exports = function SettingsVault(mod) {
     const ids = [...new Set(shortcutDocument(hexBuffer(saved.controller)).rows.filter(r => r.kind === 0).map(r => r.id))];
     const templateIds = new Set([...players.keys()].filter(id => Number.isInteger(id) && id >= 10101 &&
       (id - 10101) % 100 >= 0 && (id - 10101) % 100 < CLASSES.length)), signature = saved.controller;
-    const query = Promise.resolve().then(() => mod.queryData('/SkillData@huntingZoneId=?/Skill@id=?', [0, ids], true, false, ['id','templateId','name']));
+    let connection;
+    const query = Promise.resolve().then(() => { connection = mod.clientInterface; return mod.queryData('/SkillData@huntingZoneId=?/Skill@id=?', [0, ids], true, false, ['id','templateId','name']); });
     shortcutQuery = query;
     query.then(nodes => {
-      if (closed || session !== context || !maySync() || !mayWrite(commonShortcuts()) || commonShortcuts().controller !== signature) return;
+      if (closed || connection && connection.closed || session !== context || !maySync() || !mayWrite(commonShortcuts()) || commonShortcuts().controller !== signature) return;
       if (!Array.isArray(nodes) || nodes.length > 32768) throw new Error('Unexpected shared skill catalog size');
       const result = classifyShortcutSkills(nodes, saved.templateId, templateIds, ids);
       pendingShortcuts = { ...clone(commonShortcuts()), commonSkills: result.common, catalogReady: true, unknownSkills: result.unknown.length };
       if (uiLayoutTrace.catalog) uiLayoutTrace.catalog({ templateId: saved.templateId, commonSkills: result.common, unknownSkills: result.unknown,
         definitions: nodes.slice(0,2048).map(n => n.attributes) });
       queueSave();
-    }).catch(error => { if (!closed) warn('shared-shortcut-catalog', error); }).then(() => {
+    }).catch(error => { if (!closed && error?.code !== 'ERR_CLIENT_DISCONNECTED') warn('shared-shortcut-catalog', error); }).then(() => {
       if (shortcutQuery === query) {
         shortcutQuery = null;
-        if (!closed && session === context && commonShortcuts().controller !== signature) classifySharedShortcuts();
+        if (!closed && !(connection && connection.closed) && session === context && commonShortcuts().controller !== signature) classifySharedShortcuts();
       }
     });
   }
