@@ -685,7 +685,39 @@ function createUiLayoutTrace(mod, root, getSnapshot) {
 
 module.exports = function SettingsVault(mod) {
   const root = mod.path || __dirname, dataDir = path.join(root, 'data');
-  const stateFile = path.join(dataDir, 'profiles.json'), backupFile = stateFile + '.bak';
+  const restored = path.join(dataDir, 'profiles-main.json');
+  const primaryFile = fs.existsSync(restored) || fs.existsSync(restored + '.bak')
+    ? restored : path.join(dataDir, 'profiles.json');
+  let stateFile = null, backupFile = null, earlyUi = null, earlyChat = null;
+  function selectFile(owner) {
+    const id = characterShortcutKey(owner);
+    if (!id || !owner.name) throw new Error('Character identity unavailable. Settings will pass through.');
+    const realm = mod.serverList && mod.serverList[mod.serverId];
+    const test = /\b(test|pts)\b/i.test(String(realm && realm.name || ''));
+    const digest = crypto.createHash('sha256').update(id + ':' + owner.name.toLowerCase()).digest('hex').slice(0, 24);
+    const personal = path.join(dataDir, 'profiles-test-' + digest + '.json');
+    if (test) return personal;
+    const known = fs.existsSync(personal) || fs.existsSync(personal + '.bak');
+    // A clone can report the live realm ID in S_LOGIN. Use a separate
+    // personal file if the name differs from the main source for that ID.
+    if (fs.existsSync(primaryFile) || fs.existsSync(primaryFile + '.bak')) {
+      let main;
+      try { main = read(primaryFile); }
+      catch (error) {
+        if (!fs.existsSync(primaryFile + '.bak')) throw error;
+        main = read(primaryFile + '.bak');
+      }
+      const p = main.classes[String(owner.job)];
+      const source = p && skillOrigin(p).source;
+      if (source && sameOwner(source, owner) && source.name) {
+        if (source.name.toLowerCase() !== owner.name.toLowerCase()) return personal;
+        if (known && !(realm && realm.name))
+          throw new Error('Server name missing for duplicate identity. No settings applied.');
+        return primaryFile;
+      }
+    }
+    return known ? personal : primaryFile;
+  }
   let state = emptyState(), session = null, closed = false, diskBlocked = false;
   let draft = { account: null, user: null, chat: null };
   const pendingClasses = new Map();
@@ -728,23 +760,31 @@ module.exports = function SettingsVault(mod) {
     if (fs.statSync(file).size > LIMIT) throw new Error('Profile file is too large');
     return validateState(JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
   }
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    if (fs.existsSync(stateFile)) {
-      try { state = read(stateFile); }
-      catch (error) {
-        warn('profile-read', error);
-        try {
-          state = read(backupFile);
-          fs.copyFileSync(stateFile, stateFile + '.invalid-' + Date.now());
-          atomicWrite(stateFile, JSON.stringify(state, null, 2));
-          warn('profile-recovered', new Error('Recovered the last valid backup; invalid file was preserved.'));
-        } catch (recoveryError) { diskBlocked = true; warn('profile-recovery', recoveryError); }
-      }
-    } else if (fs.existsSync(backupFile)) state = read(backupFile);
-  } catch (error) { diskBlocked = true; warn('data-access', error); }
+  function openProfile(owner) {
+    state = emptyState();
+    stateFile = backupFile = null;
+    diskBlocked = false;
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      stateFile = selectFile(owner);
+      backupFile = stateFile + '.bak';
+      owner.personal = stateFile !== primaryFile;
+      if (fs.existsSync(stateFile)) {
+        try { state = read(stateFile); }
+        catch (error) {
+          warn('profile-read', error);
+          try {
+            state = read(backupFile);
+            fs.copyFileSync(stateFile, stateFile + '.invalid-' + Date.now());
+            atomicWrite(stateFile, JSON.stringify(state, null, 2));
+            warn('profile-recovered', new Error('Recovered the last valid backup; invalid file was preserved.'));
+          } catch (recoveryError) { diskBlocked = true; warn('profile-recovery', recoveryError); }
+        }
+      } else if (fs.existsSync(backupFile)) state = read(backupFile);
+    } catch (error) { diskBlocked = true; warn('data-access', error); }
+  }
   function persist(next) {
-    if (diskBlocked) throw new Error('Profile storage needs repair; original files were preserved.');
+    if (!stateFile || diskBlocked) throw new Error('Profile storage needs repair; original files were preserved.');
     const checked = validateState(next), json = JSON.stringify(checked, null, 2);
     if (Buffer.byteLength(json) > LIMIT) throw new Error('Profile file is too large');
     // Both writes are atomic. Keep the previous complete snapshot before replacing it.
@@ -755,7 +795,7 @@ module.exports = function SettingsVault(mod) {
     catch (error) { warn('backup-write', error); }
   }
   function refreshState() {
-    if (diskBlocked) return;
+    if (!stateFile || diskBlocked) return;
     try { if (fs.existsSync(stateFile)) state = read(stateFile); }
     catch (error) { diskBlocked = true; warn('profile-refresh', error); }
   }
@@ -940,7 +980,7 @@ module.exports = function SettingsVault(mod) {
     return { locked, windows: uiWindows(uiDraft), account: uiPreferences(commonUi().account), writer: currentWriter(),
       patch: mod.majorPatchVersion, savedAt: new Date().toISOString() };
   }
-  function restoreChat() { const chat = commonChat(); return chat.locked ? chat.options : draft.chat || chat.options; }
+  function restoreChat() { if (!session) return null; const chat = commonChat(); return chat.locked ? chat.options : draft.chat || chat.options; }
   function capturedProfile(locked, explicit = false) {
     const p = profile(), source = { name: session.name, serverId: String(session.serverId || ''),
         playerId: session.playerId == null ? null : String(session.playerId),
@@ -955,6 +995,40 @@ module.exports = function SettingsVault(mod) {
   }
   function maySync() {
     return ready() && session.loaded && session.seen.account && session.seen.user && !diskBlocked;
+  }
+  // A new isolated character starts with its own native controllers. Replies
+  // can arrive before or after loading completes, and chat/UI can arrive last.
+  function initializePersonal() {
+    if (!maySync() || !session.personal) return;
+    try {
+      const p = profile();
+      if (p && !p.locked) return;
+      let changed = false;
+      if (!p) {
+        if (![draft.account, draft.user].every(buf => buf && document(buf).some(f => f.name))) return;
+        pendingClasses.set(String(session.job), capturedProfile(true));
+        session.skillsApplied = true;
+        session.barMode = 'personal';
+        changed = true;
+      }
+      if (!commonKeys().savedAt && keyBindings(null)) {
+        pendingKeys = { locked: true, user: keyBindings(null), patch: mod.majorPatchVersion,
+          savedAt: new Date().toISOString(), writer: currentWriter() };
+        session.keysApplied = true;
+        changed = true;
+      }
+      if (draft.chat && !commonChat().savedAt) {
+        const ui = document(draft.account).find(f => f.name === CHAT_UI);
+        pendingChat = { locked: true, options: chatOptions(draft.chat), ui: ui ? ui.raw.toString('hex') : null,
+          savedAt: new Date().toISOString(), writer: currentWriter() };
+        changed = true;
+      }
+      if (uiDraft && uiDraft.length && !commonUi().savedAt) {
+        pendingUi = capturedUi(true);
+        changed = true;
+      }
+      if (changed) { queueSave(); seedSharedShortcuts(); }
+    } catch (error) { warn('personal-initialize', error); }
   }
   function syncSettings(key) {
     if (!maySync()) return;
@@ -991,6 +1065,7 @@ module.exports = function SettingsVault(mod) {
     seedSharedShortcuts();
   }
   function onUiReply(opcode, buffer) {
+    if (!session) { earlyUi = Buffer.from(buffer); return; }
     uiAutoSyncAllowed = false;
     try {
       const incoming = readUiPacket(buffer, false);
@@ -998,7 +1073,7 @@ module.exports = function SettingsVault(mod) {
       refreshState();
       const shared = commonUi();
       uiDraft = incoming; uiSource = 'server';
-      if (!shared.locked) { uiAutoSyncAllowed = true; return; }
+      if (!shared.locked) { uiAutoSyncAllowed = true; initializePersonal(); return; }
       if (!uiCompatible(shared)) {
         warn('ui-patch-mismatch', new Error('Shared UI belongs to a different major patch. Use vault ui save after arranging the current UI.'));
         return;
@@ -1014,6 +1089,7 @@ module.exports = function SettingsVault(mod) {
     } catch (error) { restoreTrace('ui-error', { reason: error.message }); uiDraft = null; uiSource = null; warn('ui-reply-layout', error); }
   }
   function onUiSave(opcode, buffer) {
+    if (!session) return;
     try {
       const issues = {}, incoming = readUiPacket(buffer, true, issues), shared = commonUi();
       if (Object.keys(issues).length) restoreTrace('ui-save-filtered', { ...issues, accepted: incoming.length });
@@ -1024,6 +1100,7 @@ module.exports = function SettingsVault(mod) {
       // Initial defaults and failed/unsupported restores must never replace a locked layout.
       if (shared.locked && (!maySync() || !uiAutoSyncAllowed || !uiCompatible(shared) || !mayWrite(shared))) return;
       uiDraft = mergeUiWindows(uiDraft || [], incoming); uiSource = 'native edit';
+      initializePersonal();
       if (shared.locked) {
         // The client can report the default compass position immediately after restoring a custom one.
         // Keep the native draft for explicit saves, but preserve a locked custom position during automatic saves.
@@ -1046,8 +1123,7 @@ module.exports = function SettingsVault(mod) {
     // UI replies may legitimately precede S_LOGIN on a fresh connection.
     // A previous active session must be cleared; leave() already clears old data.
     if (session) { uiDraft = null; uiSource = null; uiAutoSyncAllowed = false; }
-    flushPending();
-    refreshState();
+    if (!flushPending()) { session = null; earlyUi = earlyChat = null; return; }
     const me = mod.game.me;
     const template = event.templateId;
     const job = Number.isInteger(template) ? (template - 10101) % 100 : CLASSES.indexOf(me.class);
@@ -1057,12 +1133,20 @@ module.exports = function SettingsVault(mod) {
       level: Number.isInteger(event.level) && event.level > 0 && event.level <= 1000 ? event.level : null,
       templateId: template, loaded: false, keysApplied: false, skillsApplied: false, characterBarApplied: false,
       barMode: 'none', userPacket: null, seen: { account: false, user: false } } : null;
-    draft = { account: null, user: null, chat: state.chat.options ? clone(state.chat.options) : null };
-    restoreTrace('login', { sharedKeys: commonKeys().locked, sharedUi: commonUi().locked, savedWindows: commonUi().windows.length });
+    if (session) openProfile(session);
+    draft = { account: null, user: null, chat: session && state.chat.options ? clone(state.chat.options) : earlyChat };
+    if (session && earlyUi) onUiReply(null, earlyUi);
+    if (session && earlyChat && state.chat.locked && state.chat.options) {
+      try { mod.toClient('S_REPLY_CLIENT_CHAT_OPTION_SETTING', 0, chatOptions(state.chat.options)); }
+      catch (error) { warn('early-chat', error); }
+    }
+    earlyUi = earlyChat = null;
+    restoreTrace('login', { scope: diskBlocked ? 'blocked' : session && session.personal ? 'personal' : 'main', sharedKeys: commonKeys().locked, sharedUi: commonUi().locked, savedWindows: commonUi().windows.length });
     if (!session) warn('class-detection', new Error('Unknown class; original settings will pass through.'));
   }
   function leave() {
     restoreTrace('leave');
+    earlyUi = earlyChat = null;
     uiLayoutTrace.leave();
     flushPending();
     if (saveTimer !== null) mod.clearTimeout(saveTimer); saveTimer = null;
@@ -1155,6 +1239,7 @@ module.exports = function SettingsVault(mod) {
       }
       if (key === 'account' && effective.equals(incoming)) syncCharacterBar();
     } catch (error) { restoreTrace('settings-error', { kind: key, reason: error.message }); warn(name + '-layout', error); }
+    finally { initializePersonal(); }
   }
   function onSave(key, name, opcode, buffer) {
     if (!ready()) return;
@@ -1165,6 +1250,7 @@ module.exports = function SettingsVault(mod) {
       const changed = !draft[key] || !updated.equals(draft[key]);
       draft[key] = updated;
       if (key === 'user') syncCharacterBar();
+      initializePersonal();
       if (changed) syncSettings(key);
     }
     catch (error) { warn(name + '-layout', error); }
@@ -1178,6 +1264,7 @@ module.exports = function SettingsVault(mod) {
   required.push(hook('C_LOAD_TOPO_FIN', 'event', () => {
     if (session) session.loaded = true;
     restoreTrace('loading-complete', { keysApplied: !!(session && session.keysApplied), barApplied: !!(session && session.characterBarApplied) });
+    initializePersonal();
     seedSharedShortcuts();
     syncCharacterBar();
   }));
@@ -1195,14 +1282,17 @@ module.exports = function SettingsVault(mod) {
       parseDefinition(null, CHAT_SAVE_DEFINITION), true);
     const reply = hook('S_REPLY_CLIENT_CHAT_OPTION_SETTING', 0, event => {
       try {
+        if (!session) { earlyChat = chatOptions(event); return; }
         const source = restoreChat();
         if (source) { event.tabs = clone(source.tabs); event.channels = clone(source.channels); draft.chat = chatOptions(source); return true; }
         draft.chat = chatOptions(event);
+        initializePersonal();
       } catch (error) { warn('chat-reply', error); }
     });
     const save = hook('C_SAVE_CLIENT_CHAT_OPTION_SETTING', 0, event => {
       try {
         draft.chat = chatOptions(event);
+        initializePersonal();
         const chat = commonChat();
         if (maySync() && chat.locked && mayWrite(chat) && JSON.stringify(draft.chat) !== JSON.stringify(chat.options)) {
           pendingChat = { ...clone(chat), options: clone(draft.chat), savedAt: new Date().toISOString() };
@@ -1223,6 +1313,8 @@ module.exports = function SettingsVault(mod) {
   mod.game.on('leave_game', leave);
   function status() {
     const effective = effectiveState(), p = profile(), chat = commonChat(), keys = commonKeys();
+    if (diskBlocked) message('Profile unavailable. Check the Toolbox warning.');
+    else if (ready()) message('Profile: ' + session.name + (session.personal ? ' | isolated character' : ' | main server'));
     const list = Object.keys(effective.classes).map(k => CLASSES[Number(k)] + (effective.classes[k].locked ? ' [sync on]' : '')).join(', ') || 'none';
     message((ready() ? CLASSES[session.job] + ': ' + (p ? p.locked ? 'LOCKED' : 'saved, unlocked' : 'not saved') : 'Enter a character first') +
       ' | shared chat: ' + (chat.locked ? 'LOCKED, auto-sync ON' : chat.options ? 'saved, unlocked' : 'not saved'));

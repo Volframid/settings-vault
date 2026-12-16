@@ -1,6 +1,12 @@
 # Settings Vault
 
-Save a main setup for each TERA class, initialize other characters from it, and keep their later bar edits separate. Keyboard bindings, chat and UI layout are shared. Supports all 13 classes.
+Save a main setup for each TERA class, initialize other characters from it, and keep their later bar edits separate. Keyboard bindings, chat and UI layout are shared within the main profile. Supports all 13 classes.
+
+## Test server characters
+
+Run `vault status` after login to see the character name and either **main server** or **isolated character**. Settings Vault recognizes Test and PTS server names. It also separates a character whose account, server and player IDs match the main class source but whose name differs. A renamed source can therefore receive a separate profile.
+
+Each isolated character starts with its own game settings. The first complete native settings capture enables automatic saving. Bars, keyboard bindings, chat and window positions stay separate from the main profile. If earlier versions already mixed settings, use a known good backup to recover the previous layout. Restart Toolbox and the game after updating.
 
 ## Runtime efficiency
 
@@ -66,7 +72,7 @@ The drag correction has controlled bytecode tests for actual press/release handl
 
 ## Personal data and recovery
 
-`data/profiles.json` holds class templates, private character bars, shared settings and ownership metadata. `data/profiles.json.bak` is its recovery copy. Keep `data/` when updating; never share it publicly. Diagnostics are private under `logs/`. `restore-status.json` keeps at most 24 restore events for the latest login, including controller names and application status; it contains no character/account identifiers, key values, UI positions or raw settings.
+`data/profiles.json` holds class templates, private character bars, shared settings and ownership metadata. `data/profiles.json.bak` is its recovery copy. If present, `profiles-main.json` takes precedence for the main profile. Isolated characters use `profiles-test-<hash>.json`. Each file has its own recovery copy. Keep `data/` when updating; never share it publicly. Diagnostics are private under `logs/`. `restore-status.json` keeps at most 24 restore events for the latest login, including controller names and application status; it contains no character/account identifiers, key values, UI positions or raw settings.
 
 Partial native saves are merged with the complete capture. A structurally valid window-position save can contain unusable rows: these are ignored while other valid edits are saved and the previous position of each rejected window is retained. Repeated names use their last valid entry. Packet structure, stored profiles and incoming server replies remain strictly validated. Filtered-entry counts are recorded in the bounded private restore-status report, without window names or coordinates. Initial/loading saves and failed deliveries cannot replace the source. Local writes are atomic, combined after 300 ms, and flushed on logout; this does not delay gameplay packets. Normal server saving continues. A damaged profile is recovered from a valid backup, with the damaged original preserved; without valid recovery, writes stop rather than clear your settings.
 
